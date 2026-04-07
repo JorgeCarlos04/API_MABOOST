@@ -1,0 +1,63 @@
+-- WARNING: This schema is for context only and is not meant to be run.
+-- Table order and constraints may not be valid for execution.
+
+CREATE TABLE public.alertas_xai (
+  id_alerta integer NOT NULL DEFAULT nextval('alertas_xai_id_alerta_seq'::regclass),
+  id_nodo integer,
+  timestamp timestamp with time zone DEFAULT now(),
+  probabilidad_fuga double precision,
+  explicacion_texto text,
+  estado_confirmacion integer DEFAULT 0,
+  volumen_estimado_perdido double precision,
+  CONSTRAINT alertas_xai_pkey PRIMARY KEY (id_alerta),
+  CONSTRAINT alertas_xai_id_nodo_fkey FOREIGN KEY (id_nodo) REFERENCES public.nodos_red(id_nodo)
+);
+CREATE TABLE public.nodos_red (
+  id_nodo integer NOT NULL DEFAULT nextval('nodos_red_id_nodo_seq'::regclass),
+  nombre_localidad character varying NOT NULL,
+  coord_x double precision,
+  coord_y double precision,
+  creado_en timestamp with time zone DEFAULT now(),
+  CONSTRAINT nodos_red_pkey PRIMARY KEY (id_nodo)
+);
+CREATE TABLE public.resiliencia_localidad (
+  id_reporte integer NOT NULL DEFAULT nextval('resiliencia_localidad_id_reporte_seq'::regclass),
+  nombre_barrio character varying,
+  fecha date DEFAULT CURRENT_DATE,
+  indice_resiliencia double precision,
+  vulnerabilidad_social text,
+  CONSTRAINT resiliencia_localidad_pkey PRIMARY KEY (id_reporte)
+);
+CREATE TABLE public.telemetria_hormiga (
+  id_lectura bigint NOT NULL DEFAULT nextval('telemetria_hormiga_id_lectura_seq'::regclass),
+  id_nodo integer,
+  timestamp timestamp with time zone NOT NULL,
+  presion_psi double precision,
+  flujo_m3h double precision,
+  id_tramo_ref integer,
+  CONSTRAINT telemetria_hormiga_pkey PRIMARY KEY (id_lectura),
+  CONSTRAINT telemetria_hormiga_id_nodo_fkey FOREIGN KEY (id_nodo) REFERENCES public.nodos_red(id_nodo),
+  CONSTRAINT telemetria_hormiga_id_tramo_ref_fkey FOREIGN KEY (id_tramo_ref) REFERENCES public.tramos_tuberia(id_tramo)
+);
+CREATE TABLE public.tramos_tuberia (
+  id_tramo integer NOT NULL DEFAULT nextval('tramos_tuberia_id_tramo_seq'::regclass),
+  id_nodo_inicio integer,
+  id_nodo_fin integer DEFAULT 2,
+  diametro_pulgadas double precision,
+  material character varying,
+  año_instalacion integer,
+  id_macro_nodo integer NOT NULL,
+  CONSTRAINT tramos_tuberia_pkey PRIMARY KEY (id_tramo),
+  CONSTRAINT tramos_tuberia_id_nodo_inicio_fkey FOREIGN KEY (id_nodo_inicio) REFERENCES public.nodos_red(id_nodo),
+  CONSTRAINT tramos_tuberia_id_nodo_fin_fkey FOREIGN KEY (id_nodo_fin) REFERENCES public.nodos_red(id_nodo),
+  CONSTRAINT tramos_id_macro_fkey FOREIGN KEY (id_macro_nodo) REFERENCES public.nodos_red(id_nodo)
+);
+CREATE TABLE public.usuarios_sistema (
+  id_usuario uuid NOT NULL DEFAULT auth.uid(),
+  username text NOT NULL UNIQUE,
+  nombre_completo text,
+  rol USER-DEFINED DEFAULT 'operador'::rol_usuario,
+  ultimo_acceso timestamp with time zone,
+  creado_en timestamp with time zone DEFAULT now(),
+  CONSTRAINT usuarios_sistema_pkey PRIMARY KEY (id_usuario)
+);

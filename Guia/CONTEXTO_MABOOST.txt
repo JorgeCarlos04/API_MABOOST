@@ -1,0 +1,138 @@
+﻿# CONTEXTO MABOOST - Sesion de Continuacion
+
+## Proyecto
+MaBoost Resiliencia - Sistema de deteccion de fugas en red hidraulica de Santiago de Cuba
+Backend: FastAPI + XGBoost (hibrido con Mamba S6 para scores de anomalias)
+Frontend: React
+
+## Ultima Modificacion Importante (07-abril-2026)
+**Problema identificado:** El modelo XGBoost es CLASIFICADOR BINARIO (devuelve 0 o 1), pero el codigo original trataba los outputs como probabilidades y aplicaba umbrales (0.30, 0.15).
+
+### Cambios YA implementados:
+1. **motor_ia.py** - Prediccion binaria (0 = sin fuga, 1 = hay fuga), sin ruido aleatorio
+2. **xai_service.py** - Reescrito parcialmente con narrativa cualitativa (NO es PDP real aun)
+3. **main.py** - Endpoints de debug actualizados para mostrar prediccion binaria
+
+## Tarea Pendiente: PDP REAL
+El usuario quiere implementacion de PDP (Partial Dependence Plots) REAL para explicabilidad.
+
+### Como funciona el PDP:
+1. Se generan curvas que muestran el efecto marginal de cada feature sobre la prediccion
+2. Se comparan los valores reales del tramo vs las curvas PDP
+3. Se genera narrativa cualitativa con valores reales de efecto
+
+### Implementacion pendiente en xai_service.py:
+
+```python
+class PDPExplainer:
+    def __init__(self, modelo_xgb, features):
+        self.modelo = modelo_xgb
+        self.features = features
+    
+    def _generar_datos_referencia(self, db):
+        """Usa datos de Gemsyd para calcular curvas PDP."""
+        res = db.table("telemetria_hormiga").select("*").execute()
+        df = pd.DataFrame(res.data)
+        
+        datos = []
+        for i in range(0, len(df) - 20, 20):
+            bloque = df.iloc[i:i+20]
+            datos.append({
+                "p227": bloque['"'"'presion_psi'"'"'].max(),
+                "p235": bloque['"'"'presion_psi'"'"'].min(),
+                "PUMP_1": bloque['"'"'flujo_m3h'"'"'].mean(),
+                "mamba_score": 0.5
+            })
+        return pd.DataFrame(datos)
+    
+    def calcular_curva_pdp(self, feature_name, datos_referencia, n_puntos=20):
+        """Calcula curva PDP para una feature."""
+        valores = np.linspace(
+            datos_referencia[feature_name].min(),
+            datos_referencia[feature_name].max(),
+            n_puntos
+        )
+        
+        efectos = []
+        for val in valores:
+            df_temp = datos_referencia.copy()
+            df_temp[feature_name] = val
+            dmat = xgb.DMatrix(df_temp[self.features])
+            pred = float(self.modelo.predict(dmat)[0])
+            efectos.append(pred)
+        
+        return valores, np.array(efectos)
+    
+    def explicar_prediccion(self, datos_dict, datos_referencia):
+        """Compara valor real vs curva PDP."""
+        explicaciones = []
+        
+        for feature in self.features:
+            valores_curva, efectos_curva = self.calcular_curva_pdp(
+                feature, datos_referencia
+            )
+            
+            valor_real = datos_dict[feature]
+            idx = np.argmin(np.abs(valores_curva - valor_real))
+            efecto_real = efectos_curva[idx]
+            efecto_promedio = efectos_curva.mean()
+            
+            explicaciones.append({
+                "feature": feature,
+                "valor_real": valor_real,
+                "efecto_prediccion": efecto_real,
+                "efecto_promedio": efecto_promedio,
+                "curva": list(zip(valores_curva.tolist(), efectos_curva.tolist()))
+            })
+        
+        return sorted(explicaciones, key=lambda x: abs(x['"'"'efecto_prediccion'"'"'] - x['"'"'efecto_promedio'"'"']), reverse=True)
+```
+
+### Narrativa objetivo:
+```
+[ALERTA] La localidad Centro tiene fuga en Tramo #3.
+
+Analisis PDP (efecto marginal sobre prediccion):
+- Presion entrada: 53.2 PSI | Efecto: 0.82 (promedio: 0.45) | ALTO
+- Mamba score: 2.1 | Efecto: 0.78 (promedio: 0.30) | ALTO
+- Presion retorno: 45.0 PSI | Efecto: 0.55 (promedio: 0.50) | NORMAL
+- Caudal: 42.0 m3/h | Efecto: 0.45 (promedio: 0.48) | NORMAL
+
+Causa principal: Presion de entrada anonjala y alta inestabilidad temporal.
+Recomendacion: Inspeccionar valvula de control.
+```
+
+### Modificacion en motor_ia.py:
+- Crear instancia de PDPExplainer
+- En _ejecutar_inferencia_tramo, cuando prediccion == 1:
+  - Generar datos referencia desde Gemsyd
+  - Calcular explicaciones PDP
+  - Generar narrativa
+  - Insertar en BD
+
+## Archivos principales:
+- main.py (FastAPI)
+- services/motor_ia.py (Motor IA con Mamba + XGBoost)
+- services/xai_service.py (Explicabilidad XAI)
+- services/gemsyd_sim.py (Generador de telemetria)
+- database/session.py (Conexion Supabase)
+- assets/xgboost_hibrido_final.json (Modelo XGBoost binario)
+
+## Configuracion actual:
+- Modelo XGBoost: binario (0/1)
+- Features: p227, p235, PUMP_1, mamba_score
+- Sin umbrales (prediccion directa)
+- Sin ruido aleatorio
+- Sin borrar alertas historicas
+- PDP: PENDIENTE DE IMPLEMENTAR
+
+## Para probar:
+1. Ejecutar: python main.py
+2. POST /ejecutar-telemetria-red (genera telemetria + ejecuta analisis)
+3. GET /debug/predicciones-raw (ver predicciones binarias)
+4. GET /debug/alertas-xai (ver alertas generadas)
+
+## Proxima sesion debe:
+1. Reescribir COMPLETAMENTE xai_service.py con PDPExplainer
+2. Modificar motor_ia.py para usar PDP al generar alertas
+3. Verificar que las alertas en BD contengan narrativa PDP real

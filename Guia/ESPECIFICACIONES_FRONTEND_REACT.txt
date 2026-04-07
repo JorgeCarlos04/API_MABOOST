@@ -1,0 +1,1054 @@
+================================================================================
+            ESPECIFICACIONES FRONTEND REACT - MABOOST RESILIENCIA
+================================================================================
+Proyecto: Sistema de Deteccion de Fugas en Red Hidraulica - Santiago de Cuba
+Backend: FastAPI + Mamba S6 (PyTorch) + XGBoost + SHAP + Supabase
+Frontend: React + Vite + TypeScript (por construir)
+Fecha: 04/04/2026
+================================================================================
+
+Este documento contiene TODA la informacion necesaria para construir un frontend
+en React que siga fielmente la logica del backend existente.
+
+
+================================================================================
+1. ARQUITECTURA GENERAL DEL SISTEMA
+================================================================================
+
+El sistema monitorea una red hidraulica de agua potable dividida en 3 niveles:
+
+  NIVEL 1: LOCALIDADES (macro-nodos)
+    └── NIVEL 2: TRAMOS (tuberias individuales)
+          └── NIVEL 3: TELEMETRIA (serie temporal por tramo)
+
+Flujo completo del backend:
+
+  1. GeMSyD genera telemetria SCADA para CADA tramo (datos reales CSV 2018)
+  2. Se archiva en tabla telemetria_hormiga (UNA lectura por tramo por ejecucion)
+  3. Mamba S6 analiza TODA la serie temporal de cada tramo (sin limite)
+  4. XGBoost predice probabilidad de fuga (sin reglas manuales, puro modelo)
+  5. SHAP genera explicacion textual de cada alerta
+  6. Resiliencia se calcula por localidad (% de tramos sanos)
+
+El frontend debe VISUALIZAR y PERMITIR INTERACTUAR con todo esto.
+
+
+================================================================================
+2. CONFIGURACION DE CONEXION AL BACKEND
+================================================================================
+
+URL base del API: http://127.0.0.1:8080 (configurable por variable de entorno)
+
+CORS: NO esta configurado actualmente en el backend.
+Antes de conectar el frontend, agregar a main.py:
+
+  from fastapi.middleware.cors import CORSMiddleware
+  app.add_middleware(
+      CORSMiddleware,
+      allow_origins=["http://localhost:3000", "http://localhost:5173"],
+      allow_credentials=True,
+      allow_methods=["*"],
+      allow_headers=["*"],
+  )
+
+
+================================================================================
+3. ENDPOINTS ACTUALES DEL BACKEND (EXISTEN AHORA)
+================================================================================
+
+=== ENDPOINT 1: POST /setup-tramos/{id_macro} ===
+
+Proposito: Insertar nuevos tramos (tuberias) a una localidad existente.
+
+URL: http://127.0.0.1:8080/setup-tramos/{id_macro}
+Metodo: POST
+Content-Type: application/json
+
+Path params:
+  id_macro: integer (ID de la localidad/macronodo)
+
+Body (array de objetos):
+  [
+    {
+      "material": "PVC",
+      "diametro_pulgadas": 4.0,
+      "id_nodo_fin": null
+    }
+  ]
+
+Materiales validos:
+  - "PVC"
+  - "hierro fundido"
+  - "acero"
+  - "cobre"
+  - "concreto"
+  - "fibrocemento"
+
+Response exitoso (200):
+  {
+    "status": "Sub-nodos vinculados con exito",
+    "sector_id": 1,
+    "cantidad_nueva": 3
+  }
+
+Response error (404):
+  { "detail": "El Macro-nodo X no existe en la red." }
+
+Response error (500):
+  { "detail": "mensaje del error" }
+
+
+=== ENDPOINT 2: POST /ejecutar-telemetria-red ===
+
+Proposito: Generar telemetria para TODOS los tramos y disparar analisis IA.
+
+URL: http://127.0.0.1:8080/ejecutar-telemetria-red
+Metodo: POST
+Body: ninguno
+
+Response exitoso (200):
+  { "msg": "Telemetria activa: 15 puntos de control actualizados." }
+
+Response error (500):
+  { "detail": "Falla en simulacion: mensaje del error" }
+
+NOTA IMPORTANTE: Este endpoint dispara el analisis de IA en background
+(BackgroundTasks). El analisis tarda varios segundos. El frontend debe hacer
+polling para obtener los resultados.
+
+Como se genera la telemetria (GeMSyD):
+
+  1. Datos base de CSV reales de 2018 (SCADA Flows y Levels)
+  2. Factor de diametro: area del tubo relativa a referencia (4 pulgadas)
+  3. Factor de material: coeficiente de rugosidad
+     - PVC: 1.10
+     - hierro fundido: 0.85
+     - acero: 0.95
+     - cobre: 1.05
+     - concreto: 0.80
+     - fibrocemento: 0.90
+  4. Variacion temporal: normal(0, 0.08)
+  5. Variacion por tramo: hash(id_tramo) % 20 - 10 / 100
+  6. Deteccion de fallas: leakage_score > 0.15 o random < 4%
+     - Si hay falla: reduce presion y flujo proporcionalmente (8-22%)
+  7. Clipado final: presion [18, 65], flujo [5, 80]
+
+Rangos normales de telemetria generada:
+  - presion_psi: 18.0 - 65.0 PSI
+  - flujo_m3h: 5.0 - 80.0 m3/h
+
+
+================================================================================
+4. ENDPOINTS GET QUE DEBEN CREARSE EN EL BACKEND
+================================================================================
+
+El frontend NECESITA estos endpoints que actualmente NO EXISTEN.
+Deben agregarse a main.py:
+
+=== GET /nodos ===
+Proposito: Obtener todas las localidades (macro-nodos)
+Response:
+  [
+    { "id_nodo": 1, "nombre_localidad": "Santiago Centro" },
+    { "id_nodo": 2, "nombre_localidad": "Vista Alegre" }
+  ]
+
+=== GET /nodos/{id_nodo}/tramos ===
+Proposito: Obtener todos los tramos de una localidad
+Response:
+  [
+    {
+      "id_tramo": 1,
+      "id_macro_nodo": 1,
+      "id_nodo_inicio": 1,
+      "id_nodo_fin": null,
+      "material": "PVC",
+      "diametro_pulgadas": 4.0
+    }
+  ]
+
+=== GET /tramos/{id_tramo}/telemetria ===
+Proposito: Obtener lecturas de telemetria de un tramo (historial completo)
+Query params opcionales: limit (default: sin limite, trae TODOS los datos)
+Response:
+  [
+    {
+      "id": 1,
+      "id_nodo": 1,
+      "id_tramo_ref": 1,
+      "presion_psi": 35.5,
+      "flujo_m3h": 44.2,
+      "timestamp": "2026-04-04T10:30:00Z"
+    }
+  ]
+
+=== GET /alertas ===
+Proposito: Obtener todas las alertas XAI generadas
+Response:
+  [
+    {
+      "id": 1,
+      "id_nodo": 1,
+      "probabilidad_fuga": 0.7234,
+      "explicacion_texto": "[ALERTA] Tramo #3 de Santiago Centro: 72.3% probabilidad de fuga...",
+      "volumen_estimado_perdido": 3.15
+    }
+  ]
+
+=== GET /resiliencia ===
+Proposito: Obtener indices de resiliencia por localidad
+Response:
+  [
+    {
+      "id": 1,
+      "nombre_barrio": "Santiago Centro",
+      "indice_resiliencia": 80.0
+    }
+  ]
+
+=== GET /tramos/{id_tramo}/alertas ===
+Proposito: Obtener alertas filtradas por tramo especifico
+Response: mismo formato que GET /alertas
+
+
+================================================================================
+5. ESTRUCTURA DE BASE DE DATOS (SUPABASE)
+================================================================================
+
+=== Tabla: nodos_red (Macro-nodos / Localidades) ===
+  - id_nodo (PK, INTEGER)
+  - nombre_localidad (TEXT)
+
+=== Tabla: tramos_tuberia (Tuberias / Sub-nodos) ===
+  - id_tramo (PK, INTEGER)
+  - id_macro_nodo (FK → nodos_red.id_nodo)
+  - id_nodo_inicio (FK → nodos_red.id_nodo)
+  - id_nodo_fin (FK → nodos_red.id_nodo, puede ser NULL)
+  - material (TEXT): PVC, hierro fundido, acero, cobre, concreto, fibrocemento
+  - diametro_pulgadas (FLOAT)
+
+=== Tabla: telemetria_hormiga (Lecturas por tramo - serie temporal) ===
+  - id (PK, auto)
+  - id_nodo (FK → nodos_red.id_nodo)
+  - id_tramo_ref (FK → tramos_tuberia.id_tramo)
+  - presion_psi (FLOAT)
+  - flujo_m3h (FLOAT)
+  - timestamp (TIMESTAMP)
+
+IMPORTANTE: Un tramo genera MULTIPLES lecturas = serie temporal.
+El backend ahora analiza TODAS las lecturas sin limite (.limit() eliminado).
+
+=== Tabla: alertas_xai (Alertas generadas por IA) ===
+  - id (PK, auto)
+  - id_nodo (FK → nodos_red.id_nodo)
+  - probabilidad_fuga (FLOAT) -- 0.0 a 1.0
+  - explicacion_texto (TEXT) -- Justificacion completa con formato profesional
+  - volumen_estimado_perdido (FLOAT) -- m3 estimados perdidos (calculado como
+    prob_fuga * flujo_medio * factor, NO aleatorio)
+
+=== Tabla: resiliencia_localidad (Indice por localidad) ===
+  - id (PK, auto)
+  - nombre_barrio (TEXT)
+  - indice_resiliencia (FLOAT) -- Porcentaje 0-100
+
+
+================================================================================
+6. ESTRUCTURA DE DATOS (TIPOS TYPESCRIPT)
+================================================================================
+
+// --- ENTIDADES DE BASE DE DATOS ---
+
+interface NodoRed {
+  id_nodo: number;
+  nombre_localidad: string;
+}
+
+interface TramoTuberia {
+  id_tramo: number;
+  id_macro_nodo: number;
+  id_nodo_inicio: number | null;
+  id_nodo_fin: number | null;
+  material: string;
+  diametro_pulgadas: number;
+}
+
+interface TelemetriaLectura {
+  id?: number;
+  id_nodo: number;
+  id_tramo_ref: number;
+  presion_psi: number;
+  flujo_m3h: number;
+  timestamp: string; // ISO 8601
+}
+
+interface AlertaXAI {
+  id?: number;
+  id_nodo: number;
+  probabilidad_fuga: number;       // 0.0 a 1.0
+  explicacion_texto: string;       // Texto narrativo generado por SHAP
+  volumen_estimado_perdido: number; // m3 estimados perdidos
+  created_at?: string;
+}
+
+interface ResilienciaLocalidad {
+  id?: number;
+  nombre_barrio: string;
+  indice_resiliencia: number;      // 0 a 100 (porcentaje)
+}
+
+// --- INPUTS PARA API ---
+
+interface TramoInput {
+  material: string;
+  diametro_pulgadas: number;
+  id_nodo_fin: number | null;
+}
+
+// --- ESTADOS DERIVADOS ---
+
+interface TramoConEstado extends TramoTuberia {
+  prob_fuga: number;          // 0.0 a 1.0
+  mamba_score: number;        // 0.0 a 5.0
+  estado: 'ok' | 'advertencia' | 'alerta';
+  ultima_lectura?: TelemetriaLectura;
+}
+
+interface LocalidadConEstado extends NodoRed {
+  tramos: TramoConEstado[];
+  resiliencia: number;        // 0 a 100
+  total_alertas: number;
+  total_advertencias: number;
+  total_ok: number;
+}
+
+// --- CONSTANTES ---
+
+const UMBRAL_ADVERTENCIA = 0.15;  // 15%
+const UMBRAL_ALERTA = 0.30;       // 30%
+
+const MATERIALES_DISPONIBLES = [
+  "PVC",
+  "hierro fundido",
+  "acero",
+  "cobre",
+  "concreto",
+  "fibrocemento"
+];
+
+const DIAMETROS_DISPONIBLES = [2, 3, 4, 6, 8, 10, 12]; // pulgadas
+
+// Rangos normales de telemetria (generada por GeMSyD)
+const RANGOS_NORMALES = {
+  presion_psi: { min: 18.0, max: 65.0 },
+  flujo_m3h: { min: 5.0, max: 80.0 },
+};
+
+// Rangos de referencia para features del modelo
+const VALORES_NORMALES_REFERENCIA = {
+  p227: "65 PSI",
+  p235: "70 PSI",
+  PUMP_1: "44 m3/h",
+  mamba_score: "< 1.0"
+};
+
+
+================================================================================
+7. PAGINAS/VISTAS NECESARIAS DEL FRONTEND
+================================================================================
+
+=== PAGINA 1: DASHBOARD PRINCIPAL ===
+
+URL: /
+Componente: DashboardPage
+
+Contenido:
+  - Resumen general de toda la red
+  - Cards con metricas clave:
+      * Total de localidades monitoreadas
+      * Total de tramos activos
+      * Alertas activas (contador en rojo)
+      * Advertencias activas (contador en amarillo)
+      * Resiliencia promedio de la red
+  - Grafico de barras: resiliencia por localidad
+  - Tabla resumen de localidades con estado (semaforo):
+      Columnas: Localidad | Tramos | OK | Advertencia | Alerta | Resiliencia | Estado
+  - Boton principal: "Ejecutar Telemetria y Analisis IA"
+  - Indicador de ultima actualizacion
+
+Estado necesario:
+  - localidades: LocalidadConEstado[]
+  - alertas: AlertaXAI[]
+  - resiliencia: ResilienciaLocalidad[]
+  - loading: boolean
+  - lastUpdate: Date | null
+
+
+=== PAGINA 2: DETALLE DE LOCALIDAD ===
+
+URL: /localidad/:id
+Componente: LocalidadDetailPage
+
+Contenido:
+  - Header con nombre de la localidad y indice de resiliencia (gauge/progreso)
+  - Grafico de distribucion de tramos por estado (pie chart o donut)
+  - Tabla/listado de TODOS los tramos de la localidad:
+      Columnas: ID Tramo | Material | Diametro | Presion | Flujo | Prob. Fuga | Estado | Acciones
+  - Cada tramo es clickable -> navega a /tramo/:id
+  - Boton: "Agregar tramos a esta localidad" -> abre modal/formulario
+  - Historial de alertas de esta localidad
+
+Estado necesario:
+  - localidad: NodoRed
+  - tramos: TramoConEstado[]
+  - alertas: AlertaXAI[]
+  - telemetria: TelemetriaLectura[] (ultima lectura por tramo)
+  - loading: boolean
+
+
+=== PAGINA 3: DETALLE DE TRAMO ===
+
+URL: /tramo/:id
+Componente: TramoDetailPage
+
+Contenido:
+  - Info del tramo: ID, Localidad, Material, Diametro
+  - Grafico de linea (time series): Presion y Flujo vs Tiempo
+      * Eje X: timestamp
+      * Eje Y izquierdo: presion_psi
+      * Eje Y derecho: flujo_m3h
+      * Lineas de referencia: rangos normales
+  - Card de analisis IA:
+      * Probabilidad de fuga (gauge 0-100%)
+      * Mamba Score (0-5.0)
+      * Estado: OK / Advertencia / Alerta
+  - Si hay alerta: mostrar explicacion SHAP completa (texto narrativo)
+  - Si hay alerta: mostrar volumen estimado perdido
+  - Factores que contribuyen al riesgo (bar chart de SHAP values)
+
+Estado necesario:
+  - tramo: TramoTuberia
+  - telemetria: TelemetriaLectura[] (historial completo, sin limite)
+  - alerta: AlertaXAI | null
+  - prob_fuga: number
+  - mamba_score: number
+  - loading: boolean
+
+
+=== PAGINA 4: PANEL DE ALERTAS ===
+
+URL: /alertas
+Componente: AlertasPage
+
+Contenido:
+  - Lista de todas las alertas XAI generadas
+  - Filtros:
+      * Por localidad
+      * Por severidad (Alerta vs Advertencia)
+      * Por fecha
+  - Cada alerta muestra:
+      * Severidad (icono rojo/amarillo)
+      * Texto explicativo completo (SHAP narrative)
+      * Probabilidad de fuga (%)
+      * Volumen estimado perdido
+      * Localidad y tramo afectados
+      * Fecha
+  - Estadisticas de alertas (grafico temporal)
+
+Estado necesario:
+  - alertas: AlertaXAI[]
+  - filtros: { localidad?: number, severidad?: string, fechaDesde?: string }
+  - loading: boolean
+
+
+=== PAGINA 5: GESTION DE RED ===
+
+URL: /gestion
+Componente: GestionRedPage
+
+Contenido:
+  - Lista de todas las localidades
+  - Para cada localidad:
+      * Nombre
+      * Cantidad de tramos
+      * Boton "Agregar tramos"
+  - Modal/Formulario para agregar tramos:
+      * Selector de localidad (dropdown)
+      * Lista dinamica de tramos a agregar:
+          - Material (select)
+          - Diametro (select o number input)
+          - Nodo fin (opcional, number input)
+      * Boton "Agregar otro tramo"
+      * Boton "Guardar todos"
+  - Validaciones del formulario
+
+Estado necesario:
+  - localidades: NodoRed[]
+  - tramosExistentes: Record<number, TramoTuberia[]> (por id_macro)
+  - formulario: { id_macro: number, tramos: TramoInput[] }
+  - submitting: boolean
+
+
+================================================================================
+8. ESTRUCTURA DE CARPETAS RECOMENDADA (REACT + VITE + TYPESCRIPT)
+================================================================================
+
+frontend/
+├── public/
+├── src/
+│   ├── api/
+│   │   ├── client.ts                 // axios instance configurado
+│   │   ├── nodos.ts                  // llamadas a /nodos
+│   │   ├── tramos.ts                 // llamadas a /tramos
+│   │   ├── telemetria.ts             // llamadas a /telemetria
+│   │   ├── alertas.ts                // llamadas a /alertas
+│   │   ├── resiliencia.ts            // llamadas a /resiliencia
+│   │   └── telemetriaRed.ts          // llamada a /ejecutar-telemetria-red
+│   │
+│   ├── components/
+│   │   ├── common/
+│   │   │   ├── StatusBadge.tsx       // Badge OK/Advertencia/Alerta
+│   │   │   ├── GaugeChart.tsx        // Gauge circular para probabilidades
+│   │   │   ├── LoadingSpinner.tsx    // Indicador de carga
+│   │   │   └── ErrorBoundary.tsx     // Manejo de errores
+│   │   │
+│   │   ├── dashboard/
+│   │   │   ├── MetricCard.tsx        // Card con metrica principal
+│   │   │   ├── ResilienciaBarChart.tsx
+│   │   │   ├── LocalidadTable.tsx
+│   │   │   └── UltimaActualizacion.tsx
+│   │   │
+│   │   ├── localidad/
+│   │   │   ├── TramosTable.tsx
+│   │   │   ├── ResilienciaGauge.tsx
+│   │   │   ├── EstadoDistribucion.tsx // Pie chart de estados
+│   │   │   └── AgregarTramosModal.tsx
+│   │   │
+│   │   ├── tramo/
+│   │   │   ├── TelemetriaTimeSeries.tsx // Grafico de linea
+│   │   │   ├── AnalisisIACard.tsx
+│   │   │   ├── ShapExplanation.tsx
+│   │   │   └── TramoInfoCard.tsx
+│   │   │
+│   │   └── alertas/
+│   │       ├── AlertaCard.tsx
+│   │       ├── AlertaFilters.tsx
+│   │       └── AlertaStats.tsx
+│   │
+│   ├── hooks/
+│   │   ├── useNodos.ts
+│   │   ├── useTramos.ts
+│   │   ├── useTelemetria.ts
+│   │   ├── useAlertas.ts
+│   │   └── useResiliencia.ts
+│   │
+│   ├── pages/
+│   │   ├── DashboardPage.tsx
+│   │   ├── LocalidadDetailPage.tsx
+│   │   ├── TramoDetailPage.tsx
+│   │   ├── AlertasPage.tsx
+│   │   └── GestionRedPage.tsx
+│   │
+│   ├── store/
+│   │   └── useStore.ts               // Zustand store global
+│   │
+│   ├── types/
+│   │   └── index.ts                  // Todos los tipos TypeScript
+│   │
+│   ├── utils/
+│   │   ├── constants.ts              // Umbrales, rangos, materiales
+│   │   ├── formatters.ts             // Format de numeros, fechas, porcentajes
+│   │   └── helpers.ts                // Funciones auxiliares
+│   │
+│   ├── App.tsx
+│   ├── main.tsx
+│   └── index.css
+│
+├── package.json
+├── tsconfig.json
+├── vite.config.ts
+└── tailwind.config.js (si usas Tailwind)
+
+
+================================================================================
+9. ESTADO GLOBAL (ZUSTAND RECOMENDADO)
+================================================================================
+
+import { create } from 'zustand';
+
+interface AppState {
+  // Datos
+  nodos: NodoRed[];
+  tramosPorLocalidad: Record<number, TramoTuberia[]>;
+  alertas: AlertaXAI[];
+  resiliencia: ResilienciaLocalidad[];
+
+  // UI State
+  selectedLocalidad: number | null;
+  selectedTramo: number | null;
+  loading: boolean;
+  error: string | null;
+
+  // Actions
+  fetchNodos: () => Promise<void>;
+  fetchTramos: (idMacro: number) => Promise<void>;
+  fetchAlertas: () => Promise<void>;
+  fetchResiliencia: () => Promise<void>;
+  ejecutarTelemetria: () => Promise<void>;
+  agregarTramos: (idMacro: number, tramos: TramoInput[]) => Promise<void>;
+  setSelectedLocalidad: (id: number | null) => void;
+  setSelectedTramo: (id: number | null) => void;
+}
+
+
+================================================================================
+10. LOGICA DE NEGOCIO CLAVE PARA EL FRONTEND
+================================================================================
+
+=== 10.1 CLASIFICACION DE ESTADO DE UN TRAMO ===
+
+function clasificarTramo(probFuga: number): 'ok' | 'advertencia' | 'alerta' {
+  if (probFuga > 0.30) return 'alerta';
+  if (probFuga > 0.15) return 'advertencia';
+  return 'ok';
+}
+
+=== 10.2 CALCULO DE RESILIENCIA DE LOCALIDAD ===
+
+function calcularResiliencia(tramos: TramoConEstado[]): number {
+  if (tramos.length === 0) return 100;
+  const ok = tramos.filter(t => t.prob_fuga <= 0.15).length;
+  return (ok / tramos.length) * 100;
+}
+
+=== 10.3 COLORES SEMAFORO ===
+
+const COLORES_ESTADO = {
+  ok: { bg: '#22c55e', text: '#ffffff', label: 'OK' },         // verde
+  advertencia: { bg: '#f59e0b', text: '#ffffff', label: 'ADVERTENCIA' }, // amarillo
+  alerta: { bg: '#ef4444', text: '#ffffff', label: 'ALERTA' },  // rojo
+};
+
+=== 10.4 FORMATO DE PROBABILIDAD ===
+
+function formatProbabilidad(prob: number): string {
+  return `${(prob * 100).toFixed(1)}%`;
+}
+
+=== 10.5 INTERPRETACION DE ALERTA XAI ===
+
+El campo explicacion_texto viene con formato profesional:
+
+  "[ALERTA] Tramo #{id_tramo} de {localidad}: {prob}% probabilidad de fuga.
+   Causa: {factor principal} anomala.
+   Recomendacion: Inspeccionar valvula de control en este sector."
+
+O en caso OK:
+
+  "[OK] Tramo #{id_tramo} de {localidad}: Riesgo bajo ({prob}%).
+   El factor con mayor influencia es {factor}, pero no es critico."
+
+El frontend debe:
+  - Parsear el tipo de alerta desde el prefijo [ALERTA]/[OK]/[ADVERTENCIA]
+  - Extraer el ID del tramo y la localidad
+  - Mostrar el texto completo como narracion
+  - Destacar la recomendacion si existe
+
+=== 10.6 FLUJO DE EJECUCION DE TELEMETRIA ===
+
+1. Usuario hace click en "Ejecutar Telemetria"
+2. Frontend llama POST /ejecutar-telemetria-red
+3. Backend responde inmediatamente: { msg: "Telemetria activa: X puntos..." }
+4. El analisis IA corre en background (puede tardar 10-60 segundos)
+5. Frontend debe hacer POLLING:
+   - Cada 3-5 segundos, consultar GET /alertas y GET /resiliencia
+   - Cuando los datos cambien, actualizar la UI
+   - Mostrar indicador "Analisis en progreso..."
+6. Cuando termine, mostrar resultados actualizados
+
+=== 10.7 COMO SE GENERA LA TELEMETRIA (GeMSyD) ===
+
+Cada tramo genera UNA lectura con valores unicos basados en:
+
+  1. Datos base de CSV reales de 2018 (SCADA Flows y Levels)
+  2. Factor de diametro: area del tubo relativa a referencia (4 pulgadas)
+  3. Factor de material: coeficiente de rugosidad
+     - PVC: 1.10
+     - hierro fundido: 0.85
+     - acero: 0.95
+     - cobre: 1.05
+     - concreto: 0.80
+     - fibrocemento: 0.90
+  4. Variacion temporal: normal(0, 0.08)
+  5. Variacion por tramo: hash(id_tramo) % 20 - 10 / 100
+  6. Deteccion de fallas: leakage_score > 0.15 o random < 4%
+     - Si hay falla: reduce presion y flujo proporcionalmente (8-22%)
+  7. Clipado final: presion [18, 65], flujo [5, 80]
+
+Esto significa que los valores reflejan las caracteristicas fisicas de cada
+tramo (diametro y material), no son aleatorios puros.
+
+=== 10.8 COMO FUNCIONA EL MODELO DE IA ===
+
+MAMBA S6:
+  - Recibe la serie temporal completa de presion y flujo de cada tramo
+  - SIN LIMITE de datos: analiza TODAS las lecturas disponibles
+  - Calcula un mamba_score de 0.0 a 5.0 (anormalidad)
+  - Combina con coeficiente de variacion y tendencia lineal
+  - Formula: score_final = (score_raw * 0.4 + score_anomalia * 0.3 + score_tendencia * 0.3)
+
+XGBOOST:
+  - Features de entrada: p227 (presion max), p235 (presion min), PUMP_1 (flujo medio), mamba_score
+  - Predice probabilidad de fuga de 0.0 a 1.0
+  - SIN reglas manuales que modifiquen la prediccion
+  - Solo se aplica un ruido minimo: normal(0, 0.01)
+  - Confia 100% en el modelo
+
+SHAP:
+  - Genera explicacion textual de cada alerta
+  - Identifica el factor critico (el que mas contribuye)
+  - Nombres profesionales: "Presion de entrada", "Presion de retorno",
+    "Caudal de bombeo", "Indice de inestabilidad"
+
+VOLUMEN ESTIMADO PERDIDO:
+  - Para ALERTA: prob_fuga * flujo_medio * 0.1
+  - Para ADVERTENCIA: prob_fuga * flujo_medio * 0.05
+  - Basado en datos reales del tramo, NO aleatorio
+
+
+================================================================================
+11. GRAFICOS RECOMENDADOS (LIBRERIAS)
+================================================================================
+
+Opcion A: Recharts (recomendada para este proyecto)
+  - npm install recharts
+  - Buen soporte para time series, bar charts, pie charts
+  - Facil integracion con React
+
+Opcion B: Chart.js + react-chartjs-2
+  - npm install chart.js react-chartjs-2
+  - Mas opciones de graficos, buena documentacion
+
+Graficos necesarios:
+  1. Time Series (line chart): Presion y Flujo vs Tiempo
+  2. Bar Chart: Resiliencia por localidad
+  3. Pie/Donut Chart: Distribucion de estados de tramos
+  4. Gauge Chart: Probabilidad de fuga (0-100%)
+  5. Bar Chart horizontal: SHAP feature importance
+
+
+================================================================================
+12. RUTAS DEL FRONTEND (REACT ROUTER)
+================================================================================
+
+const routes = [
+  { path: '/', element: <DashboardPage /> },
+  { path: '/localidad/:id', element: <LocalidadDetailPage /> },
+  { path: '/tramo/:id', element: <TramoDetailPage /> },
+  { path: '/alertas', element: <AlertasPage /> },
+  { path: '/gestion', element: <GestionRedPage /> },
+];
+
+
+================================================================================
+13. API CLIENT CONFIGURACION (AXIOS)
+================================================================================
+
+import axios from 'axios';
+
+const api = axios.create({
+  baseURL: import.meta.env.VITE_API_URL || 'http://127.0.0.1:8080',
+  timeout: 30000,
+  headers: { 'Content-Type': 'application/json' },
+});
+
+// Interceptor para errores
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const message = error.response?.data?.detail || error.message;
+    console.error('API Error:', message);
+    return Promise.reject(new Error(message));
+  }
+);
+
+export default api;
+
+
+================================================================================
+14. VARIABLES DE ENTORNO DEL FRONTEND
+================================================================================
+
+# .env.development
+VITE_API_URL=http://127.0.0.1:8080
+
+# .env.production
+VITE_API_URL=https://tu-backend-produccion.com
+
+
+================================================================================
+15. DEPENDENCIAS RECOMENDADAS
+================================================================================
+
+{
+  "dependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-router-dom": "^6.22.0",
+    "axios": "^1.6.0",
+    "zustand": "^4.5.0",
+    "recharts": "^2.12.0",
+    "date-fns": "^3.3.0",
+    "clsx": "^2.1.0",
+    "lucide-react": "^0.344.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.2.0",
+    "@types/react-dom": "^18.2.0",
+    "@vitejs/plugin-react": "^4.2.0",
+    "typescript": "^5.3.0",
+    "vite": "^5.1.0",
+    "tailwindcss": "^3.4.0",
+    "autoprefixer": "^10.4.0",
+    "postcss": "^8.4.0"
+  }
+}
+
+
+================================================================================
+16. EJEMPLO DE COMPONENTE CLAVE: StatusBadge
+================================================================================
+
+import { clsx } from 'clsx';
+
+type Estado = 'ok' | 'advertencia' | 'alerta';
+
+interface Props {
+  estado: Estado;
+  probabilidad: number;
+}
+
+export function StatusBadge({ estado, probabilidad }: Props) {
+  const colors = {
+    ok: 'bg-green-100 text-green-800 border-green-300',
+    advertencia: 'bg-yellow-100 text-yellow-800 border-yellow-300',
+    alerta: 'bg-red-100 text-red-800 border-red-300',
+  };
+
+  const labels = {
+    ok: 'OK',
+    advertencia: 'ADVERTENCIA',
+    alerta: 'ALERTA',
+  };
+
+  return (
+    <span className={clsx(
+      'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border',
+      colors[estado]
+    )}>
+      {labels[estado]} ({(probabilidad * 100).toFixed(1)}%)
+    </span>
+  );
+}
+
+
+================================================================================
+17. EJEMPLO DE HOOK: useTelemetria
+================================================================================
+
+import { useState, useEffect } from 'react';
+import { api } from '../api/client';
+import type { TelemetriaLectura } from '../types';
+
+export function useTelemetria(idTramo: number | null) {
+  const [data, setData] = useState<TelemetriaLectura[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!idTramo) return;
+
+    const fetch = async () => {
+      setLoading(true);
+      try {
+        const res = await api.get(`/tramos/${idTramo}/telemetria`);
+        setData(res.data);
+      } catch (e: any) {
+        setError(e.message);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetch();
+  }, [idTramo]);
+
+  return { data, loading, error };
+}
+
+
+================================================================================
+18. EJEMPLO DE LLAMADA: Ejecutar Telemetria con Polling
+================================================================================
+
+async function ejecutarTelemetriaYMonitorear(
+  onProgress: (msg: string) => void,
+  onComplete: () => void,
+  onError: (err: string) => void
+) {
+  try {
+    // 1. Disparar telemetria
+    const res = await api.post('/ejecutar-telemetria-red');
+    onProgress(res.data.msg);
+
+    // 2. Polling cada 3 segundos para verificar analisis IA
+    const interval = setInterval(async () => {
+      try {
+        const [alertas, resiliencia] = await Promise.all([
+          api.get('/alertas'),
+          api.get('/resiliencia'),
+        ]);
+
+        // Si hay datos nuevos, el analisis termino
+        if (alertas.data.length > 0 || resiliencia.data.length > 0) {
+          clearInterval(interval);
+          onComplete();
+        }
+      } catch (e) {
+        // Continuar polling si hay error transitorio
+      }
+    }, 3000);
+
+    // Timeout despues de 2 minutos
+    setTimeout(() => {
+      clearInterval(interval);
+      onComplete();
+    }, 120000);
+
+  } catch (e: any) {
+    onError(e.message);
+  }
+}
+
+
+================================================================================
+19. CONSIDERACIONES DE UX/UI
+================================================================================
+
+=== Indicadores Visuales ===
+- Usar semaforo: verde (OK), amarillo (Advertencia), rojo (Alerta)
+- Gauge charts para probabilidades (0-100%)
+- Iconos de alerta para tramos problematicos
+- Animaciones suaves en transiciones de estado
+
+=== Responsive Design ===
+- Dashboard debe verse bien en desktop y tablet
+- Tablas con scroll horizontal en movil
+- Graficos adaptables al tamano de pantalla
+
+=== Estados de Carga ===
+- Skeleton loaders para tablas y cards
+- Spinner durante ejecucion de telemetria
+- Mensajes de error claros con opcion de reintentar
+
+=== Accesibilidad ===
+- Contraste adecuado para colores de semaforo
+- Tooltips explicativos en graficos
+- Labels descriptivos en formularios
+
+
+================================================================================
+20. ORDEN DE DESARROLLO RECOMENDADO
+================================================================================
+
+FASE 1: Estructura Base
+  1. Crear proyecto Vite + React + TypeScript
+  2. Configurar Tailwind CSS
+  3. Configurar React Router
+  4. Configurar Axios + API client
+  5. Definir todos los tipos TypeScript
+  6. Crear Zustand store
+
+FASE 2: Endpoints GET del Backend (PRIORITARIO)
+  7. Agregar GET /nodos al backend
+  8. Agregar GET /nodos/{id}/tramos al backend
+  9. Agregar GET /tramos/{id}/telemetria al backend
+  10. Agregar GET /alertas al backend
+  11. Agregar GET /resiliencia al backend
+  12. Agregar CORS al backend
+
+FASE 3: Dashboard
+  13. Componentes comunes (StatusBadge, GaugeChart, LoadingSpinner)
+  14. DashboardPage con metricas
+  15. Tabla de localidades
+  16. Grafico de resiliencia por localidad
+  17. Boton de ejecutar telemetria con polling
+
+FASE 4: Detalle de Localidad
+  18. LocalidadDetailPage
+  19. Tabla de tramos con estados
+  20. Gauge de resiliencia
+  21. Pie chart de distribucion
+
+FASE 5: Detalle de Tramo
+  22. TramoDetailPage
+  23. Time series chart (presion + flujo)
+  24. Card de analisis IA
+  25. Explicacion SHAP
+
+FASE 6: Panel de Alertas
+  26. AlertasPage
+  27. Filtros
+  28. Cards de alertas individuales
+
+FASE 7: Gestion de Red
+  29. GestionRedPage
+  30. Formulario de agregar tramos
+  31. Validaciones
+
+FASE 8: Pulido
+  32. Responsive design
+  33. Animaciones
+  34. Manejo de errores
+  35. Testing
+
+
+================================================================================
+21. RESUMEN DE REGLAS DE NEGOCIO
+================================================================================
+
+1. Un tramo con prob_fuga > 30% = ALERTA (rojo)
+2. Un tramo con prob_fuga entre 15-30% = ADVERTENCIA (amarillo)
+3. Un tramo con prob_fuga <= 15% = OK (verde)
+4. Resiliencia de localidad = (% de tramos con prob_fuga <= 15%)
+5. El volumen estimado perdido se calcula como: prob_fuga * flujo_medio * factor
+   - Factor 0.1 para ALERTA, 0.05 para ADVERTENCIA
+6. Las alertas se generan automaticamente al ejecutar telemetria
+7. El analisis IA corre en background despues de la telemetria
+8. Mamba analiza TODAS las lecturas historicas de un tramo (sin limite)
+9. XGBoost predice probabilidad de fuga basado en: p227, p235, PUMP_1, mamba_score
+   - SIN reglas manuales que modifiquen la prediccion
+   - Solo se aplica un ruido minimo: normal(0, 0.01)
+10. SHAP genera explicacion textual de cada alerta
+11. La telemetria se genera basada en datos CSV reales de 2018
+12. Los valores de telemetria dependen del diametro y material de cada tramo
+
+
+================================================================================
+22. NOTAS IMPORTANTES
+================================================================================
+
+- El backend NO tiene CORS configurado - debe agregarse antes de conectar el frontend
+- Los endpoints GET no existen - deben crearse en main.py
+- El analisis de IA es asincrono (BackgroundTasks) - el frontend debe hacer polling
+- No hay autenticacion actualmente - si se necesita, agregar JWT o similar
+- Los modelos de IA (Mamba + XGBoost) se cargan al iniciar el servidor
+- La telemetria se genera basada en datos CSV reales de 2018
+- El campo explicacion_texto de alertas es texto plano con formato especifico
+- Mamba analiza TODOS los datos de cada tramo sin limite (sin .limit())
+- XGBoost predice sin reglas manuales - se confia 100% en el modelo
+- El volumen estimado perdido es proporcional al flujo medio del tramo
+
+
+================================================================================
+                              FIN DEL DOCUMENTO
+================================================================================

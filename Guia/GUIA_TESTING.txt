@@ -1,0 +1,91 @@
+# MaBoost Resiliencia - Testing Completo (FINAL)
+# Fecha: 04/04/2026
+# ============================================
+
+## ESTRUCTURA
+=======================
+maboost_resiliencia/
+├── main.py                 # API FastAPI
+├── services/
+│   ├── motor_ia.py         # Mamba S6 + XGBoost + SHAP
+│   ├── gemsyd_sim.py       # Simulador telemetria (CORREGIDO)
+│   └── xai_service.py      # Explicabilidad XAI
+├── database/
+│   ├── session.py          # Supabase
+│   └── models.py
+├── 2018/
+│   ├── 2018_SCADA_Flows.csv   # p227, p235, PUMP_1 (105,120)
+│   ├── 2018_SCADA_Levels.csv  # T1 (105,120)
+│   └── 2018_Leakages.csv      # 14 sensores (105,120)
+├── assets/
+│   ├── mamba_resilience_v1.pth
+│   └── xgboost_hibrido_final.json
+└── venv/
+
+## COMANDOS
+=======================
+### 1. Activar entorno
+cd C:\Users\HOME\Desktop\Practica_Laboral\maboost_resiliencia
+.\venv\Scripts\Activate.ps1
+
+### 2. Ejecutar servidor
+.\venv\Scripts\python.exe main.py
+# O: .\venv\Scripts\uvicorn.exe main:app --reload
+
+### 3. Documentacion
+- Swagger: http://127.0.0.1:8000/docs
+- Redoc: http://127.0.0.1:8000/redoc
+
+## ENDPOINTS
+=====================
+- POST /setup-tramos/{id_macro}
+- POST /ejecutar-telemetria-red
+
+## ERRORES CORREGIDOS
+==================
+### gemsyd_sim.py ORIGINAL (ERRORES):
+1. Archivo inexistente: 2018_SCADA_Pressures.csv (NO EXISTE!)
+2. Columnas inexistentes: n1, n4, n31, n54, n105 (NO EXISTEN!)
+3. Datos irreales: p=115 PSI, flujo=25 m3/h (NO coincide con datos reales 2018)
+
+### gemsyd_sim.py CORREGIDO (OK):
+1. Archivos correctos: Flows.csv, Levels.csv, Leakages.csv (existen!)
+2. Columnas reales: p227, p235, PUMP_1, T1, 14 sensores (existen!)
+3. Formato: sep=';', decimal=','
+4. USA DATOS REALES CSV (105,120 filas)
+5. Rangos reales SCADA 2018:
+   - Normal: p227=53-78, p235=59-84, PUMP_1=44 m3/h
+   - Falla: p227=15-55, p235=15-55, PUMP_1=0-30
+
+## TESTS REALIZADOS (TODOS OK)
+======================================
+### 1. Datos CSV cargados:
+- Flows: 105,120 filas, cols: Timestamp, p227, p235, PUMP_1
+- Levels: 105,120 filas, cols: Timestamp, T1
+- Leakages: 105,120 filas, 14 sensores fuga
+
+### 2. Modulos verificados:
+- motor_ia.py: OK (Mamba + XGBoost, device=cpu)
+- gemsyd_sim.py: OK (CSV 2018 carga correctamente)
+- xai_service.py: OK
+- main.py: OK
+
+### 3. FastAPI:
+- App title: "MaBoost - Gestion de Red Santiago de Cuba"
+- Routes: /setup-tramos/{id_macro}, /ejecutar-telemetria-red
+
+### 4. Motor IA:
+- Mamba Score: 2.15 (normal, no anomalo)
+- XGBoost features: ['p227', 'p235', 'PUMP_1', 'mamba_score']
+
+### 5. Servidor:
+- Server running: OK
+- Docs available: http://127.0.0.1:8000/docs
+
+## RESUMEN FINAL
+=============
+- gemsyd_sim.py CORREGIDO: ahora usa datos reales de 2018
+- Archivos CSV existentes: Flows, Levels, Leakages (105,120 c/u)
+- Rangos telemetria ahora coinciden con entrenamiento real
+- Todos los modulos funcionan correctamente
+- API lista: http://127.0.0.1:8000/docs

@@ -1,0 +1,586 @@
+================================================================================
+                    MABOOST RESILIENCIA - GUÍA COMPLETA DE DESARROLLO
+================================================================================
+Proyecto: Sistema de Detección de Fugas en Red Hidráulica
+Fecha: 04/04/2026
+================================================================================
+
+--------------------------------------------------------------------------------
+1. CONTEXTO DEL PROYECTO
+--------------------------------------------------------------------------------
+
+Nombre: MaBoost Resiliencia
+Propósito: Sistema de Detección de Fugas en Red Hidráulica - Santiago de Cuba
+Tecnologías: FastAPI, PyTorch (Mamba S6), XGBoost, SHAP, Supabase
+
+--------------------------------------------------------------------------------
+2. ESTRUCTURA JERÁRQUICA DE LA RED HIDRÁULICA
+--------------------------------------------------------------------------------
+
+### Nivel 1: MACRO-NODO (Localidad)
+- Representa una zona geográfica completa
+- Ejemplo: "Santiago de Cuba", "Centro", "Sur"
+- Compuesto por múltiples sub-nodos (tramos)
+- Tabla: nodos_red
+  - id_nodo (PK)
+  - nombre_localidad
+
+### Nivel 2: MICRO-NODOS / SUB-NODOS / TRAMOS
+- Tuberías individuales que conectan dentro de una localidad
+- 10 sub-nodos pueden formar la localidad Santiago
+- Tabla: tramos_tuberia
+  - id_tramo (PK)
+  - id_macro_nodo (FK → nodos_red.id_nodo)
+  - id_nodo_inicio, id_nodo_fin
+  - material, diametro_pulgadas
+
+### Nivel 3: TELEMETRÍA POR TRAMO
+- Cada tramo genera MÚLTIPLES lecturas (serie temporal)
+- Tabla: telemetria_hormiga
+  - id_tramo_ref (FK → tramo específico)
+  - id_nodo (FK → macro-nodo)
+  - presion_psi, flujo_m3h, p227, p235, timestamp
+
+--------------------------------------------------------------------------------
+3. FLUJO DE TRABAJO COMPLETO
+--------------------------------------------------------------------------------
+
+1. GEMELOS DIGITALES (GeMSyD)
+   → Genera teletría para CADA TRAMO basada en datos CSV 2018
+
+2. ARCHIVAR EN BD
+   → telemetria_hormiga con id_tramo_ref = tramo específico
+
+3. MAMBA S6 ANALIZA
+   → Recibe serie temporal del TRAMO específico (no de la localidad)
+   → Calcula: mamba_score de anomalía
+
+4. XGBOOST DICTAMINA
+   → "Tramo X → Y% probabilidad fuga" basado en features del TRAMO
+
+5. GENERAR ALERTA XAI
+   → Tabla: alertas_xai
+   → Texto: "Tramo #{X} de {Localidad}: mensaje"
+   → Incluye % de fuga y justificación
+
+6. CALCULAR RESILIENCIA
+   → Por LOCALIDAD (no por tramo)
+   → Evalúa TODOS los tramos (buenos y malos) juntos
+   → Tabla: resiliencia_localidad
+
+7. VISUALIZACIÓN (PENDIENTE)
+   → Frontend con red hidráulica
+   → Por ahora ignorarlo
+
+--------------------------------------------------------------------------------
+4. ESTRUCTURA DE BASE DE DATOS
+--------------------------------------------------------------------------------
+
+### Tabla: nodos_red (Macro-nodos)
+- id_nodo (PK, INTEGER)
+- nombre_localidad (TEXT)
+
+### Tabla: tramos_tuberia (Sub-nodos)
+- id_tramo (PK, INTEGER)
+- id_macro_nodo (FK → nodos_red.id_nodo)
+- id_nodo_inicio (FK → nodos_red.id_nodo)
+- id_nodo_fin (FK → nodos_red.id_nodo, puede ser NULL)
+- material (TEXT): PVC, hierro, etc.
+- diametro_pulgadas (FLOAT)
+
+### Tabla: telemetria_hormiga (Lecturas por tramo)
+- id (PK, auto)
+- id_nodo (FK → nodos_red.id_nodo) -- Macro-nodo al que pertenece
+- id_tramo_ref (FK → tramos_tuberia.id_tramo) -- TRAMO específico
+- presion_psi (FLOAT)
+- flujo_m3h (FLOAT)
+- p227 (FLOAT) -- Sensor presión entrada
+- p235 (FLOAT) -- Sensor presión retorno
+- timestamp (TIMESTAMP)
+
+IMPORTANTE: Un tramo genera MÚLTIPLES lecturas = serie temporal
+
+### Tabla: alertas_xai (Alertas)
+- id (PK, auto)
+- id_nodo (FK → nodos_red.id_nodo) -- Localidad
+- probabilidad_fuga (FLOAT) -- 0.0 a 1.0
+- explicacion_texto (TEXT) -- Justificación completa
+
+NOTA: El texto DEBE incluir: "Tramo #{id_tramo} de {localidad}: {mensaje}"
+
+### Tabla: resiliencia_localidad (Índice por localidad)
+- id (PK, auto)
+- nombre_barrio (TEXT) -- Nombre de la localidad
+- indice_resiliencia (FLOAT) -- Porcentaje 0-100
+
+--------------------------------------------------------------------------------
+5. RELACIONES ENTRE TABLAS
+--------------------------------------------------------------------------------
+
+nodos_red (id_nodo) ─────────┐
+     │                       │
+     │ 1:N                    │ 1:N
+     v                       v
+tramos_tuberia ──────────────> telemetria_hormiga
+(id_macro_nodo)              (id_tramo_ref)
+     ^                       ^
+     │                       │
+     │ 1:N                    │ 1:N
+     │                       │
+alertas_xai <───────────────┘
+(id_nodo)                   (id_nodo)
+     │
+     │ 1:N
+     v
+resiliencia_localidad
+(nombre_barrio)
+
+--------------------------------------------------------------------------------
+6. LÓGICA DE ANÁLISIS POR TRAMO (NO POR LOCALIDAD)
+--------------------------------------------------------------------------------
+
+Ejemplo: Localidad "Santiago" con 10 tramos
+
+Santiago (Macro-nodo id_nodo=1)
+├── Tramo 1 (id_tramo=1) → [serie temporal] → 15% fuga (OK)
+├── Tramo 2 (id_tramo=2) → [serie temporal] → 72% fuga ⚠️ ALERTA
+├── Tramo 3 (id_tramo=3) → [serie temporal] → 8% fuga (OK)
+├── Tramo 4 (id_tramo=4) → [serie temporal] → 45% fuga ⚠️ ALERTA
+├── Tramo 5 (id_tramo=5) → [serie temporal] → 12% fuga (OK)
+├── Tramo 6 (id_tramo=6) → [serie temporal] → 22% fuga (OK)
+├── Tramo 7 (id_tramo=7) → [serie temporal] → 5% fuga (OK)
+├── Tramo 8 (id_tramo=8) → [serie temporal] → 18% fuga (OK)
+├── Tramo 9 (id_tramo=9) → [serie temporal] → 38% fuga (OK)
+└── Tramo 10 (id_tramo=10) → [serie temporal] → 9% fuga (OK)
+
+RESILIENCIA DE SANTIAGO: 8/10 = 80%
+
+Cómo se evalúa la resiliencia:
+
+# Para cada localidad:
+total_tramos = len(tramos_de_localidad)
+tramos_ok = sum(1 for t in tramos if t.prob_fuga <= 0.35)
+tramos_sospechosos = total_tramos - tramos_ok
+
+resiliencia = (tramos_ok / total_tramos) * 100
+# En el ejemplo: (8/10) * 100 = 80%
+
+--------------------------------------------------------------------------------
+7. CÓDIGO ACTUAL Y PROBLEMAS
+--------------------------------------------------------------------------------
+
+### Problema en motor_ia.py (ejecutar_inferencia)
+
+CÓDIGO ACTUAL (INCORRECTO):
+```python
+def ejecutar_inferencia(self, id_macro: int, db=None):
+    # ...
+    res_tele = db.table("telemetria_hormiga").select("*")\
+            .eq("id_nodo", id_macro)  # ❌ FILTRA POR MACRO (localidad)
+```
+PROBLEMA: Filtra por id_nodo (localidad) cuando debe filtrar por id_tramo_ref (tramo específico)
+
+### Problema en motor_ia.py (analizar_red_completa)
+
+CÓDIGO ACTUAL (INCORRECTO):
+```python
+def analizar_red_completa(self, db=None):
+    # ...
+    for sec_id in list(set([r['id_nodo'] for r in res.data])):  # ❌ ITERA POR MACRO
+        self.ejecutar_inferencia(sec_id, db)
+```
+PROBLEMA: Itera por id_nodo cuando debe iterar por id_tramo
+
+--------------------------------------------------------------------------------
+8. PLAN DE CORRECCIONES POR PARTES
+--------------------------------------------------------------------------------
+
+### PARTE 1: Análisis y Mapeo de BD ✓ COMPLETADO
+
+- Estructura de tablas documentada
+- Relaciones verificadas
+- Problemas identificados
+
+### PARTE 2: Refactorizar motor_ia.py ⏳ PENDIENTE
+
+#### 8.1 Cambios en __init__
+
+```python
+def __init__(self):
+    # ... código existente ...
+    self._resultados_por_tramo = []  # NUEVO: almacenar resultados temporales
+```
+
+#### 8.2 Nueva función: _ejecutar_inferencia_tramo
+
+```python
+def _ejecutar_inferencia_tramo(self, id_tramo: int, id_macro: int, db=None):
+    """
+    Analiza un tramo específico.
+    """
+    if db is None:
+        db = get_supabase()
+    
+    # 1. Obtener nombre de la localidad
+    res_nodo = db.table("nodos_red").select("nombre_localidad").eq("id_nodo", id_macro).execute()
+    nombre_localidad = res_nodo.data[0]['nombre_localidad'] if res_nodo.data else f"Sector {id_macro}"
+
+    # 2. Obtener serie temporal DEL TRAMO específico (CAMBIO CLAVE)
+    res_tele = db.table("telemetria_hormiga").select("*")\
+            .eq("id_tramo_ref", id_tramo)\
+            .order("timestamp", desc=True)\
+            .limit(10).execute()
+
+    if len(res_tele.data) < 3:
+        logger.warning(f"Tramo {id_tramo}: Insuficientes lecturas ({len(res_tele.data)})")
+        return
+    
+    df = pd.DataFrame(res_tele.data)
+    
+    # 3. Mamba analiza la serie del tramo
+    mamba_score = self.obtener_mamba_score(df)
+
+    # 4. XGBoost predice fuga
+    datos_dict = {
+        "p227": float(df['p227'].max()),
+        "p235": float(df['p235'].min()),
+        "PUMP_1": float(df['flujo_m3h'].mean()),
+        "mamba_score": float(mamba_score)
+    }
+    X_input = pd.DataFrame([datos_dict])[self.features]
+    dmat = xgb.DMatrix(X_input)
+    prob_fuga_raw = float(self.modelo_xgb.predict(dmat)[0])
+    
+    ruido = np.random.normal(0, 0.0001)
+    prob_fuga = min(0.99, max(0.01, prob_fuga_raw + ruido))
+
+    # 5. Si hay fuga → generar alerta con "Tramo X de Localidad Y"
+    UMBRAL_FUGA = 0.35  # Fijo por ahora
+    if prob_fuga > UMBRAL_FUGA:
+        shap_values = self.explainer.shap_values(X_input)
+        explicacion = GestorXAI.generar_narrativa_shap_tramo(
+            shap_values, self.features, prob_fuga, 
+            nombre_localidad, id_tramo
+        )
+        db.table("alertas_xai").insert({
+            "id_nodo": id_macro,
+            "probabilidad_fuga": round(prob_fuga, 4),
+            "explicacion_texto": explicacion
+        }).execute()
+        logger.info(f"[ALERTA] Tramo {id_tramo} ({nombre_localidad}): {round(prob_fuga*100, 2)}%")
+
+    # 6. Guardar resultado temporal para resiliencia
+    self._resultados_por_tramo.append({
+        "id_tramo": id_tramo,
+        "id_macro": id_macro,
+        "prob_fuga": prob_fuga,
+        "mamba_score": mamba_score
+    })
+```
+
+#### 8.3 Nueva función: _calcular_resiliencia_localidades
+
+```python
+def _calcular_resiliencia_localidades(self, db=None):
+    """
+    Calcula resiliencia para TODAS las localidades basándose en todos los tramos.
+    """
+    if db is None:
+        db = get_supabase()
+    
+    from collections import defaultdict
+    por_localidad = defaultdict(list)
+    
+    # Agrupar resultados por macro-nodo (localidad)
+    for r in self._resultados_por_tramo:
+        por_localidad[r['id_macro']].append(r)
+    
+    # Obtener nombres de localidades
+    res_nodos = db.table("nodos_red").select("id_nodo, nombre_localidad").execute()
+    nombres = {n['id_nodo']: n['nombre_localidad'] for n in res_nodos.data}
+    
+    UMBRAL_FUGA = 0.35
+    
+    # Calcular resiliencia de cada localidad
+    for id_macro, tramos_data in por_localidad.items():
+        nombre = nombres.get(id_macro, f"Sector {id_macro}")
+        total_tramos = len(tramos_data)
+        
+        if total_tramos == 0:
+            continue
+        
+        # Contar tramos OK vs sospechosos
+        tramos_ok = sum(1 for t in tramos_data if t['prob_fuga'] <= UMBRAL_FUGA)
+        tramos_sospechosos = total_tramos - tramos_ok
+        
+        # Resiliencia = % de tramos funcionando
+        resiliencia = (tramos_ok / total_tramos) * 100
+        
+        # Guardar en BD
+        db.table("resiliencia_localidad").insert({
+            "nombre_barrio": nombre,
+            "indice_resiliencia": round(resiliencia, 2)
+        }).execute()
+        
+        logger.info(f"{nombre}: {tramos_ok}/{total_tramos} OK → Resiliencia {round(resiliencia, 2)}%")
+    
+    # Limpiar resultados temporales
+    self._resultados_por_tramo = []
+```
+
+#### 8.4 Modificar ejecutar_inferencia (MANTENER para backwards)
+
+```python
+def ejecutar_inferencia(self, id_macro: int, db=None):
+    """
+    Mantenida para backwards compatibility.
+    Analiza TODOS los tramos de una localidad específica.
+    """
+    if db is None:
+        db = get_supabase()
+    
+    # Obtener todos los tramos de esta localidad
+    res_tramos = db.table("tramos_tuberia")\
+            .select("id_tramo")\
+            .eq("id_macro_nodo", id_macro).execute()
+    
+    if not res_tramos.data:
+        logger.warning(f"No hay tramos para el macro-nodo {id_macro}")
+        return
+    
+    # Analizar cada tramo
+    for tramo in res_tramos.data:
+        self._ejecutar_inferencia_tramo(tramo['id_tramo'], id_macro, db)
+    
+    # Calcular resiliencia de esta localidad
+    self._calcular_resiliencia_localidades(db)
+```
+
+#### 8.5 Modificar analizar_red_completa
+
+```python
+def analizar_red_completa(self, db=None):
+    """
+    Analiza TODOS los tramos de TODAS las localidades.
+    """
+    if not self.modelo_cargado:
+        logger.warning("Modelo no cargado, saltando análisis")
+        return
+    
+    if db is None:
+        db = get_supabase()
+        logger.warning("Creando conexión DB dentro de analizar_red_completa")
+    
+    # Obtener TODOS los tramos con su macro-nodo
+    res = db.table("tramos_tuberia").select("id_tramo, id_macro_nodo").execute()
+    
+    if not res.data:
+        logger.info("No hay tramos en la base de datos")
+        return
+    
+    # Iterar por CADA TRAMO (no por macro)
+    for tramo in res.data:
+        id_tramo = tramo['id_tramo']
+        id_macro = tramo['id_macro_nodo']
+        self._ejecutar_inferencia_tramo(id_tramo, id_macro, db)
+    
+    # Calcular resiliencia para TODAS las localidades
+    self._calcular_resiliencia_localidades(db)
+```
+
+### PARTE 3: Verificar gemsyd_sim.py ✓ ESPERADO OK
+
+- Ya genera teletría por tramo correctamente
+- id_tramo_ref se asigna correctamente en cada registro
+- Usa hash del id_tramo para variaciones únicas
+
+### PARTE 4: Refactorizar xai_service.py (incluida en PARTE 2)
+
+#### 8.6 Nueva función: generar_narrativa_shap_tramo
+
+```python
+@staticmethod
+def generar_narrativa_shap_tramo(shap_values, feature_names, prob_fuga, localidad, id_tramo):
+    """
+    Genera narrativa profesional incluyendo el ID del tramo específico.
+    """
+    porcentaje_fuga = round(prob_fuga * 100, 1)
+    
+    # Análisis de contribuciones SHAP
+    contribuciones = shap_values[0]
+    idx_max = np.argmax(np.abs(contribuciones))
+    factor_critico = feature_names[idx_max]
+    contribucion = contribuciones[idx_max]
+    
+    # Mapeo de nombres profesionales (NO usar nombres internos)
+    nombres_profesionales = {
+        "p227": "Presión de entrada",
+        "p235": "Presión de retorno",
+        "PUMP_1": "Caudal de bombeo",
+        "mamba_score": "Índice de inestabilidad"
+    }
+    
+    nombre_factor = nombres_profesionales.get(factor_critico, factor_critico)
+    
+    # Valores normales de referencia
+    valores_normales = {
+        "p227": "65 PSI",
+        "p235": "70 PSI",
+        "PUMP_1": "44 m³/h",
+        "mamba_score": "< 1.0"
+    }
+    valor_normal = valores_normales.get(factor_critico, "normal")
+    
+    # Construir narrativa profesional
+    if porcentaje_fuga > 30:
+        alerta = f"[ALERTA] Tramo #{id_tramo} de {localidad}: {porcentaje_fuga}% probabilidad de fuga."
+        causa = f"Causa: {nombre_factor} anómala."
+        if contribucion > 0:
+            causa += f" (aporte positivo al riesgo: {round(contribucion, 3)})"
+        recomendacion = "Recomendación: Inspeccionar válvula de control en este sector."
+    else:
+        alerta = f"[OK] Tramo #{id_tramo} de {localidad}: Riesgo bajo ({porcentaje_fuga}%)."
+        causa = f"El factor con mayor influencia es {nombre_factor}, pero no es crítico."
+        recomendacion = ""
+    
+    resultado = f"{alerta}\n{causa}"
+    if recomendacion:
+        resultado += f"\n{recomendacion}"
+    
+    return resultado
+```
+
+--------------------------------------------------------------------------------
+9. FORMATO DE ALERTAS (TEXTO XAI)
+--------------------------------------------------------------------------------
+
+### Formato Estándar
+
+[ALERTA] Tramo #{id_tramo} de {localidad}: {prob}% probabilidad de fuga.
+Causa: {factor principal} ({valor} vs normal {valor_normal})
+Recomendación: {acción sugerida}
+
+### Ejemplo Completo
+
+[ALERTA] Tramo #45 de Santiago Centro: 78% probabilidad de fuga.
+Causa: Presión de entrada anómala.
+Recomendación: Inspeccionar válvula de control en este sector.
+
+### Nombres de Campos (USAR SIEMPRE en textos)
+
+Feature       | Nombre Profesional
+--------------|-------------------
+p227          | Presión de entrada
+p235          | Presión de retorno
+PUMP_1        | Caudal de bombeo
+mamba_score   | Índice de inestabilidad
+
+--------------------------------------------------------------------------------
+10. CONFIGURACIONES Y PARÁMETROS
+--------------------------------------------------------------------------------
+
+### Umbrales
+Parámetro     | Valor  | Descripción
+--------------|--------|---------------------------------------------
+UMBRAL_FUGA   | 0.35   | 35% de probabilidad para generar alerta
+¿Configurable?| No     | Por ahora fijo, puede cambiar en futuro
+
+### Rangos de Teletría (datos SCADA 2018)
+Parámetro              | Normal          | Anómalo
+-----------------------|-----------------|---------------
+Presión entrada (p227) | 53-78 PSI       | 15-55 PSI
+Presión retorno (p235) | 59-84 PSI       | 15-55 PSI
+Caudal bombeo          | 43.5-44.5 m³/h  | 0-30 m³/h
+Presión general        | 28-56 PSI       | variable
+
+### Modelo Mamba
+Parámetro | Valor
+----------|------
+d_model   | 64
+d_state   | 16
+d_conv    | 4
+expand    | 2
+Input     | [presion_psi, flujo_m3h]
+Output    | mamba_score (0.0 - 5.0)
+
+### Modelo XGBoost
+Parámetro | Valor
+----------|-------------------------------
+Features  | ['p227', 'p235', 'PUMP_1', 'mamba_score']
+Output    | probabilidad_fuga (0.0 - 1.0)
+
+--------------------------------------------------------------------------------
+11. ENDPOINTS ACTUALES (SIN CAMBIOS)
+--------------------------------------------------------------------------------
+
+### POST /setup-tramos/{id_macro}
+- Propósito: Insertar N tramos a un macro-nodo
+- Input: Lista de TramoInput (material, diametro_pulgadas, id_nodo_fin)
+- Output: {status, sector_id, cantidad_nueva}
+
+### POST /ejecutar-telemetria-red
+- Propósito: Generar teletría para toda la red
+- Input: Ninguno (usa background_tasks)
+- Output: {msg: "Telemetria activa: X puntos de control actualizados"}
+
+--------------------------------------------------------------------------------
+12. RESUMEN DE DECISIONES TOMADAS
+--------------------------------------------------------------------------------
+
+Pregunta                                           | Respuesta
+---------------------------------------------------|------------------------------------------
+¿Variable temporal como atributo o parámetro?     | Atributo de clase (self._resultados_por_tramo)
+¿Mantener ejecutar_inferencia() antigua?           | Sí, modificar para backwards
+¿Umbral de fuga configurable?                     | No, fijo (0.35)
+¿Nuevos endpoints?                                | No, los actuales están bien
+¿Dónde incluir id_tramo en alerta?                 | En el texto de justificación
+¿Resiliencia por tramo o localidad?               | Por localidad (agregación)
+¿Resiliencia calcula con todos los tramos?        | Sí, buenos y malos
+
+--------------------------------------------------------------------------------
+13. ARCHIVOS DEL PROYECTO
+--------------------------------------------------------------------------------
+
+maboost_resiliencia/
+├── main.py                          # API FastAPI
+├── services/
+│   ├── gemsyd_sim.py               # Generador teletría (GeMSyD)
+│   ├── motor_ia.py                 # Mamba S6 + XGBoost + SHAP
+│   └── xai_service.py             # Explicabilidad XAI
+├── database/
+│   ├── session.py                   # Conexión Supabase
+│   └── models.py                    # Modelos de datos
+├── assets/
+│   ├── mamba_resilience_v1.pth      # Modelo Mamba
+│   └── xgboost_hibrido_final.json  # Modelo XGBoost
+├── 2018/
+│   ├── 2018_SCADA_Flows.csv
+│   ├── 2018_SCADA_Levels.csv
+│   └── 2018_Leakages.csv
+├── venv/
+├── requeriments.txt
+├── GUIA_TESTING.txt
+└── GUIA_DESARROLLO.txt             # Este archivo
+
+--------------------------------------------------------------------------------
+14. ORDEN DE EJECUCIÓN
+--------------------------------------------------------------------------------
+
+PARTE 1 → PARTE 3 → PARTE 2 → PARTE 4 → PARTE 5 → PARTE 6
+          (OK)      (motor)   (xai)    (OK)     (incluida)
+
+--------------------------------------------------------------------------------
+15. NOTAS FINALES
+--------------------------------------------------------------------------------
+
+- El análisis es POR TRAMO, no por localidad
+- La resiliencia se calcula POR LOCALIDAD (agregación de todos sus tramos)
+- La alerta guarda FK a id_nodo (localidad), pero el texto menciona el TRAMO específico
+- Usar NOMBRES PROFESIONALES en textos: "Presión de entrada", no "p227"
+- La variable _resultados_por_tramo es ATRIBUTO DE CLASE
+- Mantener ejecutar_inferencia() para BACKWARDS COMPATIBILITY
+- El modelo es ADAPTABLE (umbral fijo por ahora, puede cambiar)
+
+================================================================================
+                              FIN DEL DOCUMENTO
+================================================================================

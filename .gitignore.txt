@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.env
+*.pyc
+# Modelos (Opcional: solo si son muy pesados >100MB)
+# assets/*.pth
+# assets/*.json
+
+# Sistema
+.DS_Store

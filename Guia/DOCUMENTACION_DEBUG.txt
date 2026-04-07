@@ -1,0 +1,209 @@
+================================================================================
+                    DOCUMENTACION TECNICA - MABOOST RESILIENCIA
+                         Endpoints de Debug y Correcciones
+================================================================================
+
+Fecha: Abril 2026
+Version: 1.0
+
+================================================================================
+                               ENDPOINTS DE API
+================================================================================
+
+1. ENDPOINTS PRINCIPALES
+-------------------------
+POST /setup-tramos/{id_macro}
+    - Inserta tramos de tuberia a un macro-nodo
+    - Body: [{"material": "pvc", "diametro_pulgadas": 6, "id_nodo_fin": null}]
+
+POST /ejecutar-telemetria-red
+    - Genera telemetria para todos los tramos (GeMSyD Simulator)
+    - Ejecuta analisis IA en background
+    - Returns: {"msg": "Telemetria activa: X puntos de control actualizados."}
+
+2. ENDPOINTS DE DEBUG (Nuevos)
+------------------------------
+GET /debug/tramos-nivel-fallas
+    - Muestra el nivel de fallas de cada tramo
+    - Datos devueltos por tramo:
+        * id_tramo, id_macro, localidad
+        * material, diametro
+        * lecturas: cantidad de registros
+        * presion_max, presion_min, flujo_avg
+        * presion_rango: diferencia max-min
+    - Uso: Verificar si el modelo XGBoost genera predicciones correctas
+
+GET /debug/alertas-xai
+    - Muestra todas las alertas XAI generadas
+    - Datos devueltos:
+        * id, localidad
+        * probabilidad_fuga
+        * explicacion: narrativa SHAP
+        * volumen_perdido
+        * timestamp
+    - Uso: Verificar si las alertas se generan correctamente
+
+GET /debug/modelo-status
+    - Muestra el estado de los modelos AI
+    - Datos devueltos:
+        * modelo_cargado: boolean
+        * mamba_modelo_listo: boolean
+        * xgboost_listo: boolean
+        * features: ["p227", "p235", "PUMP_1", "mamba_score"]
+        * umbral_alerta: 0.20 (20%)
+        * umbral_advertencia: 0.10 (10%)
+
+GET /debug/resiliencia
+    - Muestra indices de resiliencia por localidad
+    - Datos devueltos:
+        * total_localidades
+        * localidades: [{nombre_barrio, indice_resiliencia, ...}]
+
+================================================================================
+                         CORRECCIONES APLICADAS
+================================================================================
+
+1. UMBRALES DE ALERTA REDUCIDOS
+-------------------------------
+Anteriormente:
+    - UMBRAL_ALERTA = 0.30 (30%)
+    - UMBRAL_ADVERTENCIA = 0.15 (15%)
+
+Ahora:
+    - UMBRAL_ALERTA = 0.20 (20%)
+    - UMBRAL_ADVERTENCIA = 0.10 (10%)
+
+Razon: Los umbrales originales eran muy altos para datos sintéticos,
+       lo que causaba que no se generaran alertas.
+
+2. RUIDO ALEATORIO ELIMINADO
+-----------------------------
+Anteriormente se agregaba ruido gaussiano a las predicciones:
+    ruido = np.random.normal(0, 0.01)
+    prob_fuga = prob_fuga_raw + ruido
+
+Ahora:
+    prob_fuga = prob_fuga_raw  (sin ruido)
+
+Razon: El ruido causaba inconsistencias en las predicciones. Mismo input
+       podia generar diferentes resultados en diferentes ejecuciones.
+
+3. IMPORTS AGREGADOS
+--------------------
+Se agregó a main.py:
+    import pandas as pd
+
+Razon: Necesario para el endpoint /debug/tramos-nivel-fallas
+
+================================================================================
+                         ARQUITECTURA DEL SISTEMA
+================================================================================
+
+FLUJO DE DATOS:
+---------------
+1. GeMSyD Simulator (gemsyd_sim.py)
+   - Genera datos de presion y flujo para cada tramo
+   - Almacena en tabla "telemetria_hormiga"
+
+2. Motor IA (motor_ia.py)
+   - Mamba S6: Detecta anomalias en secuencia temporal
+   - XGBoost: Predice probabilidad de fuga
+   - SHAP: Genera explicaciones interpretables
+
+3. XAI Service (xai_service.py)
+   - Genera narrativas en lenguaje natural
+   - Identifica factores criticos
+
+TABLAS DE BASE DE DATOS:
+------------------------
+- nodos_red: Localidades/Sectores
+- tramos_tuberia: Tramos de tuberia por localidad
+- telemetria_hormiga: Datos de presion y flujo
+- alertas_xai: Alertas generadas por el sistema
+- resiliencia_localidad: Indices de resiliencia
+
+================================================================================
+                         COMO PROBAR EL SISTEMA
+================================================================================
+
+1. INICIAR SERVIDOR:
+   uvicorn main:app --reload --port 8000
+
+2. VERIFICAR MODELOS:
+   GET http://localhost:8000/debug/modelo-status
+   Esperado: {"modelo_cargado": true, ...}
+
+3. GENERAR TELEMETRIA:
+   POST http://localhost:8000/ejecutar-telemetria-red
+   Esperado: {"msg": "Telemetria activa: X puntos de control actualizados."}
+
+4. VERIFICAR NIVEL DE FALLAS:
+   GET http://localhost:8000/debug/tramos-nivel-fallas
+   Esperado: Lista de tramos con presiones y flujos
+
+5. VERIFICAR ALERTAS GENERADAS:
+   GET http://localhost:8000/debug/alertas-xai
+   Esperado: Lista de alertas con probabilidades > 10%
+
+6. VERIFICAR RESILIENCIA:
+   GET http://localhost:8000/debug/resiliencia
+   Esperado: Indices de resiliencia por localidad
+
+================================================================================
+                         MODELOS Y FEATURES
+================================================================================
+
+MAMBA S6 (PyTorch):
+------------------
+- Input: [presion_psi, flujo_m3h] secuencia temporal
+- Output: mamba_score (0-5)
+- Composicion: Selective State Space Model
+
+XGBOOST:
+--------
+- Features de entrada:
+    * p227: presion maxima (PSI)
+    * p235: presion minima (PSI)
+    * PUMP_1: flujo promedio (m3/h)
+    * mamba_score: score de anomalias
+- Output: prob_fuga (0-1)
+
+SHAP EXPLAINER:
+---------------
+- Genera explicaciones human-readable
+- Identifica factor critico (presion/flujo/inestabilidad)
+- Recomienda acciones de mantenimiento
+
+================================================================================
+                         PROBLEMAS CONOCIDOS Y SOLUCIONES
+================================================================================
+
+PROBLEMA: Alertas no se generan
+CAUSA: Umbrales muy altos (30%)
+SOLUCION: Reducidos a 20% (ya aplicado)
+
+PROBLEMA: Predicciones inconsistentes
+CAUSA: Ruido aleatorio en predicciones
+SOLUCION: Ruido eliminado (ya aplicado)
+
+PROBLEMA: No hay tramos en la base de datos
+CAUSA: No se han configurado tramos
+SOLUCION: Usar POST /setup-tramos/{id_macro} para agregar tramos
+
+PROBLEMA: Modelo no cargado
+CAUSA: Archivos .pth o .json faltantes o corruptos
+SOLUCION: Verificar existencia de:
+    - assets/mamba_resilience_v1.pth
+    - assets/xgboost_hibrido_final.json
+
+================================================================================
+                               NOTAS
+================================================================================
+
+- El sistema usa Supabase como base de datos
+- La telemetria se genera de forma sintetica usando factores de material
+- Los indices de resiliencia se calculan como % de tramos sin alertas
+- Las alertas se limpian en cada ejecucion (no hay historial)
+- El analisis se ejecuta en background task (no bloquea la respuesta API)
+
+================================================================================
